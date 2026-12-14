@@ -11,7 +11,7 @@ keywords: [并发, 线程安全, thread safety, 多进程, 多线程, 多写者,
 
 回答四个问题：同一信道能否**多进程写**、**多进程读**，同一进程内能否**多线程写**、**多线程读**。facility 传输另外回答多 server 进程、client 多线程调用、server 跨线程回复。
 
-结论来自阅读 `tm_transport` 源码（行号对应 tm_transport `develop` @ `ccb9a8c`）。四种同机 IPC 传输（`shm_seqlock`、`shm_cursor`、`aeron_ipc`、`shared_memory_broadcast`）另有并发压测 `tm_transport/test/ipc_concurrency_test/`，结论标"实测"；网络和 broker 类传输只读了代码，标"潜在风险"的条目是代码层面可以构造出的竞争，未实测复现。
+结论来自阅读 `tm_transport` 源码（行号对应 tm_transport `develop` @ `ccb9a8c`）。四种同机 IPC 传输（`shm_seqlock`、`shm_cursor`、`aeron_ipc`、`shared_memory_broadcast`）另有并发压测 `tm_transport/test/ipc_concurrency_test/`，结论标"实测"；网络和 broker 类传输除下述RabbitMQ专项更新外主要只读代码；标"潜在风险"的条目是代码层面可以构造出的竞争，未实测复现。RabbitMQ的当前行为与2026-12-14实测见本篇对应小节和[RabbitMQ传输](03-transports/rabbitmq.md)。
 
 压测与修复记录见 tm_transport 仓库的 `doc/20261103-ipc-concurrency-test/README.md` 和 `doc/20261103-ipc-concurrency-bugfix/README.md`；`shared_memory_broadcast` 读者竞争、取消订阅 use-after-free 的修复与 aeron_ipc untethered 默认值的回退见 `doc/20261112-ipc-thread-affinity/README.md` 和 `doc/20261113-aeron-untethered-defaults/README.md`。
 
@@ -25,7 +25,7 @@ keywords: [并发, 线程安全, thread safety, 多进程, 多线程, 多写者,
 
 图内的情况 1 可以用 `oneBroadcastPublisher(..., threaded=true)` 解决：它在 exporter 前插入一个 threaded 的 id kleisli，默认把所有上游串行到专用线程；选 SharedPool 时是同一 strand，仍串行但不固定线程。显式选 Inline 则不能据此保证串行。**它管不到情况 2**。
 
-上述 `threaded=true` 的串行化结论适用于默认 Dedicated 和保证 `kSerialCallbacks=true` 的执行器。handler 扩展点也影响 gRPC / JSON REST 客户端的请求处理上下文，不替换传输组件自身的 IO 线程；并发矩阵中的客户端安全结论不能直接推广到自定义非串行执行器。见 [实时执行器参考](../tm_infra/10-realtime-executors.md)。本次合并只增加 / 调整 transport 回归测试，没有修改传输协议实现；本轮文档同步未重跑网络测试。
+上述 `threaded=true` 的串行化结论适用于默认 Dedicated 和保证 `kSerialCallbacks=true` 的执行器。handler 扩展点也影响 gRPC / JSON REST 客户端的请求处理上下文，不替换传输组件自身的 IO 线程；并发矩阵中的客户端安全结论不能直接推广到自定义非串行执行器。见 [实时执行器参考](../tm_infra/10-realtime-executors.md)。此段原执行器测试同步只增加/调整回归测试，当时未重跑网络测试；2026-12-14的RabbitMQ实现修改及真实broker验证另见下文。
 
 ## 广播传输并发矩阵
 
@@ -98,7 +98,9 @@ keywords: [并发, 线程安全, thread safety, 多进程, 多线程, 多写者,
 - **图内多个上游连到同一个 sink**：调用 `oneBroadcastPublisher(..., threaded=true)`。这是所有"无锁"传输在图内的标准解法。
 - **心跳 / 告警与数据共用 locator**：`threaded=true` 管不到。对 `shm_seqlock` / `shm_cursor` 在所有 locator 上加锁属性；对 `aeron_ipc` / `singlecast` 让心跳走独立信道（`shared_memory_broadcast` 自 `ccb9a8c` 起可以共用）。
 
-### 所有广播组件共有的两点
+### 运行期增删的历史风险（RabbitMQ例外）
+
+以下是其他组件的历史风险描述，不能直接套用当前RabbitMQ。RabbitMQ普通remove在锁外等待，自身回调移除另有退出处理，详见对应小节。
 
 - **回调持锁执行**。订阅回调在持有该订阅（或组件）互斥量时调用，互斥量不可重入。**在回调里同步调 `addSubscriptionClient` / `removeSubscriptionClient` 会死锁**。各 `fetchFirstUpdateAndDisconnect` 都把 remove 放到新线程里做，自写代码照此处理。
 - **add 与"最后一个 remove"并发**。多数组件在 `addSubscriptionClient` 里先在锁内拿到订阅对象的裸指针、释放锁，再调 `addSubscription`；同一时刻另一线程移除该订阅的最后一个客户端会把对象销毁。属潜在 use-after-free。在启动期一次性建好订阅、运行期不增删即可避开。
@@ -107,7 +109,7 @@ keywords: [并发, 线程安全, thread safety, 多进程, 多线程, 多写者,
 
 | 传输 | 多 server 进程同一信道 | 多 client 进程 | client 多线程调用 | server 跨线程回复 |
 |---|---|---|---|---|
-| `rabbitmq` | ✓ 轮询负载均衡，不重复 | ✓ | ✓ | ✓ |
+| `rabbitmq` | ✓ 竞争消费，故障重投仍可能重复 | ✓ | ✓ | ✓ |
 | `redis` | ✗ 每个 server 都收到并处理每个请求 | ✓ | ✓ | ✓ |
 | `nats` | ✗ 同 redis（未用 queue group） | ✓ | ✗ 首次请求与 remove 有竞争 | ✓ |
 | `socket_rpc` | ✗ 端口独占 | ✓ | ⚠ 帧不交错；同 host:port 只能一个 client | ✓ 串行 |
@@ -216,14 +218,14 @@ keywords: [并发, 线程安全, thread safety, 多进程, 多线程, 多写者,
 
 ### rabbitmq
 
-- **多进程写 / 读**：由 broker 的 topic exchange 汇聚和扇出；每个订阅者有自己的服务器命名队列。
-- **多线程写**：每个 locator 一条发布连接，`OnePublishingConnection::mutex_` 同时覆盖 publish 与 `amqp_get_rpc_reply`（`tm_transport/src/rabbitmq/RabbitMQComponent.cpp:244`–`:262`）。librabbitmq 不是线程安全的，这把锁是必需的。心跳、exporter、facility 流量都共用这条连接，被锁串行。
-- **多线程读**：每个订阅独立连接和读线程，回调在该线程执行，不持锁。
-- 风险：
-  - 一次失败的 publish（例如 exchange 不存在）会关闭共享的 channel 1，同连接上所有发布者都受影响，而 publish 返回值未检查，无法可靠发现。
-  - 订阅队列非 exclusive、非 auto-delete，可能在进程退出后残留；消息 1 秒过期。
-  - 默认 `ExceptionPolicy::Throw` 在读线程里重新抛出会导致 `std::terminate`。
-  - 在自己的回调里 remove 订阅会尝试 join 自身线程，之后连接在使用中被销毁（UB）。
+**专项核对：** tm_transport合并`d1e92a6`（2026-12-14），完整配置与边界见[RabbitMQ传输](03-transports/rabbitmq.md)。本小节取代此前“未检查publish返回值、队列残留、自身join、读异常terminate”的旧结论。
+
+- **多线程写**：发布连接按host/port/user/password/vhost复用并加mutex，TTL等逐消息属性不分裂连接。只检查本地publish返回值，无confirm、无mandatory return、无自动重连/重发，不能据此保证路由成功。
+- **广播读**：每个订阅独立临时exclusive/auto-delete队列、连接与线程。默认无消息TTL，发布端ttl_ms可指定。各队列独立投递/ACK/过期，慢队列仍可能通过共享broker资源影响其他订阅。
+- **移除**：外部remove释放组件锁后等待回调及必要的消费线程清理；RPC同连接客户端使用独立回调gate。回调内自身移除不自等待，当前回调必须返回后才能销毁其捕获状态。raw/typed importer stop同步执行、不持自身mutex等待。
+- **结算**：处理成功返回后ACK；未进入处理的停止竞态requeue；坏消息hook/回调异常显式不重投；ACK失败停止并关闭连接，不再追加reject。exclusive队列关闭后仍不保留消息。
+- **RPC路由**：按请求代次清理，旧final不清除同id新路由；hook成功后登记，callback异常清理本次代次。正常等待final的业务路由无自动deadline；不要并发复用id代表独立请求。
+- **实测**：确定性回调阻塞/自身移除/ACK失败/同id同队列替换/24个失败路由/100个TTL连接key回归，以及ASan/UBSan通过；最终代码10分8秒22组正常负载验证通过，混合阶段FD/线程及末分钟RSS稳定。未穷尽所有跨回调等待或多机故障路径。
 
 ### redis
 
