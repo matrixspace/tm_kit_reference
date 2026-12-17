@@ -190,7 +190,6 @@
 
 - **.pc 修补** — [BUILD.md](BUILD.md)
 - **/dev/shm** — [shm_cursor.md](tm_transport/03-transports/shm_cursor.md)、[shm_seqlock.md](tm_transport/03-transports/shm_seqlock.md)
-- **ACK** — [rabbitmq.md](tm_transport/03-transports/rabbitmq.md)
 - **action** — [00-overview.md](tm_infra/00-overview.md)
 - **actionAsSink_2_0** — [09-generated-pieces.md](tm_infra/09-generated-pieces.md)
 - **ActionCore** — [09-generated-pieces.md](tm_infra/09-generated-pieces.md)
@@ -834,7 +833,6 @@
 - **TriviallyProcess** — [09-transaction.md](tm_basic/09-transaction.md)
 - **TscClock** — [01-clocks.md](tm_basic/01-clocks.md)
 - **TscClockComponent** — [01-clocks.md](tm_basic/01-clocks.md)
-- **ttl_ms** — [rabbitmq.md](tm_transport/03-transports/rabbitmq.md)
 - **TupleVariantHelper** — [07-time-and-data.md](tm_infra/07-time-and-data.md)
 - **TypeScript 绑定** — [00-overview.md](tm_infra/00-overview.md)
 - **UDP 单播** — [singlecast.md](tm_transport/03-transports/singlecast.md)
@@ -919,7 +917,6 @@
 - **只读查询** — [07-kv-store-components.md](tm_transport/07-kv-store-components.md)
 - **同机进程间** — [aeron_ipc.md](tm_transport/03-transports/aeron_ipc.md)、[shared_memory_broadcast.md](tm_transport/03-transports/shared_memory_broadcast.md)
 - **同步执行** — [10-realtime-executors.md](tm_infra/10-realtime-executors.md)
-- **同步移除** — [rabbitmq.md](tm_transport/03-transports/rabbitmq.md)
 - **同步运行** — [08-runners-and-control.md](tm_infra/08-runners-and-control.md)
 - **同网段** — [multicast.md](tm_transport/03-transports/multicast.md)
 - **告警** — [05-heartbeat-and-alert.md](tm_transport/05-heartbeat-and-alert.md)

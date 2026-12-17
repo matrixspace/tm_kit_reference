@@ -24,19 +24,5 @@
   "docs": {
     "files": 57,
     "lines": 18378
-  },
-  "chapter_validations": {
-    "tm_transport/03-transports/rabbitmq.md": {
-      "library": "tm_transport",
-      "code_commit": "d1e92a6",
-      "validated_at": "2026-12-14",
-      "scope": "RabbitMQComponent, importer/exporter, RPC wire and lifecycle semantics; source plus linked broker tests"
-    },
-    "tm_transport/08-concurrency.md": {
-      "library": "tm_transport",
-      "code_commit": "d1e92a6",
-      "validated_at": "2026-12-14",
-      "scope": "RabbitMQ subsection and exception to historical common callback warnings only"
-    }
   }
 }
