@@ -26,7 +26,7 @@ keywords: [aeron_ipc, AeronIpcComponent, AeronIpcImporterExporter, Aeron, aeron:
 namespace dev::cd606::tm::transport::aeron_ipc
 ```
 
-**条件编译**：只有构建时找到 Aeron（以及 `uuid`）才会编译 aeron_ipc，并全局定义 `TM_KIT_TRANSPORT_AERON_IPC=1`（`tm_transport/meson.build:54`–`:63`）。该宏也写进生成的 `.pc` 的 cflags（`tm_transport/src/meson.build:33`–`:42`），下游通过 pkg-config 取得。所有共享头文件里对 aeron_ipc 的引用都包在 `#ifdef __linux__` + `#ifdef TM_KIT_TRANSPORT_AERON_IPC` 内。
+**条件编译**：只有构建时找到 Aeron（以及 `uuid`）才会编译 aeron_ipc，并全局定义 `TM_KIT_TRANSPORT_AERON_IPC=1`（`tm_transport/meson.build:64`–`:74`）。该宏也写进生成的 `.pc` 的 cflags（`tm_transport/src/meson.build:33`–`:46`），下游通过 pkg-config 取得。所有共享头文件里对 aeron_ipc 的引用都包在 `#ifdef __linux__` + `#ifdef TM_KIT_TRANSPORT_AERON_IPC` 内。
 
 ## 核心类型与签名
 

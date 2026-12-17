@@ -18,6 +18,8 @@ keywords: [第三方库, third party, 依赖, vcpkg, pkg-config, Boost, gRPC, SO
 | 库 | pkg-config | 用途 | 官方文档 | 涉及文档 |
 |---|---|---|---|---|
 | **Boost** 1.91.0（静态） | `boost` | Asio、Beast、Interprocess、Hana、Preprocessor、Endian、LexicalCast、Log、UUID、Algorithm | https://www.boost.org/doc/libs/ | 几乎所有章节 |
+
+> **Boost.Interprocess ABI**：Boost 1.87 起 `segment_manager` 换了新布局（默认 ABI 2）。tm_transport 全局定义 `BOOST_INTERPROCESS_SEGMENT_MANAGER_ABI=1` 固定回 pre-1.87 ABI，并写进 `tm_kit_transport.pc` 的 `Cflags:` 传播给下游；共享内存链的旧段需删除重建。见 [tm_transport/04](tm_transport/04-shared-chains.md)。
 | **Protocol Buffers** | 由 gRPC 传递依赖 | `Proto<T>` 序列化 | https://protobuf.dev/ | [tm_basic/03](tm_basic/03-serialization.md) |
 | **spdlog** | `spdlog` | 日志后端 | https://github.com/gabime/spdlog · https://spdlog.docsforge.com/ | [tm_basic/04](tm_basic/04-logging.md) |
 | **crossguid** | `crossguid` | UUID 生成（`CrossGuidComponent`） | https://github.com/graeme-hill/crossguid | [tm_transport/00](tm_transport/00-overview.md) |

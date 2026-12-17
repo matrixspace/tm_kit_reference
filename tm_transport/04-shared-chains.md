@@ -2,7 +2,7 @@
 title: 共享链后端（Shared Chain Backends）
 library: tm_transport
 headers: [tm_kit/transport/SharedChainCreator.hpp, tm_kit/transport/etcd_shared_chain/EtcdChain.hpp, tm_kit/transport/redis_shared_chain/RedisChain.hpp, tm_kit/transport/lock_free_in_memory_shared_chain/LockFreeInBoostSharedMemoryChain.hpp]
-keywords: [SharedChainCreator, SharedChainProtocol, AllChainComponents, EtcdChain, RedisChain, LockFreeInBoostSharedMemoryChain, EtcdChainComponent, RedisChainComponent, SharedMemoryChainComponent, 共享链, 事件溯源, 链复制, 分布式一致性, headKey, dataPrefix, useNotification]
+keywords: [SharedChainCreator, SharedChainProtocol, AllChainComponents, EtcdChain, RedisChain, LockFreeInBoostSharedMemoryChain, EtcdChainComponent, RedisChainComponent, SharedMemoryChainComponent, 共享链, 事件溯源, 链复制, 分布式一致性, headKey, dataPrefix, useNotification, BOOST_INTERPROCESS_SEGMENT_MANAGER_ABI, segment_manager, Boost.Interprocess, ABI]
 ---
 
 # 共享链后端（Shared Chain Backends）
@@ -241,13 +241,13 @@ bool useNotification = (locator.query("useNotification", "false") == "true");
 
 注意 `dataLock` 的判定是**布尔式**的（只认 `"named"`，其余全当 `None`），而 `extraDataLock` 是**字符串分支**（`"spin"` → `BoostSharedMemoryChainExtraDataProtectionStrategy::SpinLockProtected`；`"none"` → 不加锁；其余 → `NamedMutex`）。两者语义不对称，容易写错。
 
-这些选择对应 `LockFreeInBoostSharedMemoryChain` 的两个策略模板参数（`identifier` 之外最影响性能的旋钮，定义在 `tm_transport/tm_kit/transport/lock_free_in_memory_shared_chain/LockFreeInBoostSharedMemoryChain.hpp:282`、`:245`）：
+这些选择对应 `LockFreeInBoostSharedMemoryChain` 的两个策略模板参数（`identifier` 之外最影响性能的旋钮，定义在 `tm_transport/tm_kit/transport/lock_free_in_memory_shared_chain/LockFreeInBoostSharedMemoryChain.hpp:304`、`:267`）：
 
 ```cpp
-// :282 — 数据区锁策略
+// :304 — 数据区锁策略
 enum class BoostSharedMemoryChainDataLockStrategy { None, NamedMutex, SpinLock };
 
-// :245 — 附加数据保护策略（比上面多两个选项）
+// :267 — 附加数据保护策略（比上面多两个选项）
 enum class BoostSharedMemoryChainExtraDataProtectionStrategy {
     DontSupportExtraData
     , LockFreeAndWasteMemory
@@ -257,11 +257,24 @@ enum class BoostSharedMemoryChainExtraDataProtectionStrategy {
 };
 ```
 
-对应的锁实现类型是 `BoostSharedMemoryChain_EmptyLock` / `BoostSharedMemoryChain_NamedMutexLock` / `BoostSharedMemoryChain_SpinLock`，由 `IPCMutexWrapperResolver`（`:258`、`:262`）等 resolver 按策略选出。
+对应的锁实现类型是 `BoostSharedMemoryChain_EmptyLock` / `BoostSharedMemoryChain_NamedMutexLock` / `BoostSharedMemoryChain_SpinLock`，由 `IPCMutexWrapperResolver`（`:280`、`:284`）等 resolver 按策略选出。
 
 **怎么选**：生产者与消费者在不同进程且写入频繁 → 至少 `dataLock=named`；同机多进程且对延迟敏感 → `extraDataLock=spin`；确认只有一个写入者 → 全部 `none` 换取最低开销。`useName=true` 会让链在进程异常退出后能按名字恢复已有段，代价是额外的名字注册开销。
 
 `LockFreeInBoostSharedMemoryChain.hpp` 还定义了 `LockFreeInBoostSharedMemoryChainException`、`IPCMutexWrapper`（及 `IPCMutexWrapperGuard` / `IPCMutexWrapperResolver`）等底层类型；正常使用不必直接接触，但异常类型在排查共享内存冲突时会出现在日志里。
+
+**Boost.Interprocess ABI 固定为 pre-1.87（ABI 1）**
+
+Boost 1.87 起 `boost::interprocess::segment_manager` 换成支持 over-aligned 类型的新实现（默认 ABI 2），共享段内的布局与 1.86 及更早**不兼容**。共享内存链把 `segment_manager` 存在共享段里，这是**跨进程契约**：同一段的所有附加进程必须用同一 ABI，否则不崩溃、不报错，而是静默读到空链或数据错乱。
+
+因此 tm_transport 在所有编译单元固定 `BOOST_INTERPROCESS_SEGMENT_MANAGER_ABI=1`：
+
+- 自身构建：`tm_transport/meson.build:15`–`:16` 用 `add_global_arguments` 给全部目标加宏；
+- 下游传播：`tm_transport/src/meson.build:40`–`:46` 把该宏放进 `pkg.generate(extra_cflags: ...)`，出现在 `tm_kit_transport.pc` / `tm_kit_transport_debug.pc` 的 `Cflags:` 中，经 pkg-config 使用 tm_transport 的程序自动继承；
+- 头文件兜底：`LockFreeInBoostSharedMemoryChain.hpp:12`–`:14` 在宏未定义时 `#define ... 1`，覆盖不走 pkg-config 的消费方；
+- 硬检查：`LockFreeInBoostSharedMemoryChain.hpp:39`–`:41` 在 `BOOST_VERSION >= 108700` 且宏不等于 1 时 `#error`——覆盖“先包含 Boost.Interprocess 头（已被定为 ABI 2）再包含 tm_kit 头”的情况，此时 `#ifndef` 兜底无效，必须让编译失败而不是留下跨进程静默错配的隐患。
+
+Boost.Interprocess 是纯头文件库，改宏不需要重编 Boost 静态库；但**升级后旧的共享内存段必须删除重建**（`/dev/shm/<chain-name>` 等），否则新进程 attach 旧布局段会静默读到空链。
 
 ## 最小可用示例
 
@@ -356,6 +369,14 @@ Redis 没有 watch 机制（与 Etcd 的 `useWatchThread` 对应）。对延迟�
 
 链上的数据要跨进程、跨时间读取。字段增删必须保持向后兼容（CBOR 的字段名映射支持这一点，但前提是数据是用带字段名的宏生成的）。改结构体字段名等于让历史数据读不出来。
 
+**10. 共享内存链的 Boost.Interprocess ABI 是跨进程契约，错配时静默失败**
+
+Boost 1.87+ 默认 `BOOST_INTERPROCESS_SEGMENT_MANAGER_ABI=2`，tm_transport 固定为 1（见[共享内存后端](#共享内存sharedchaincreatorhpp424470)）。三种常见错配：
+
+- **升级 tm_kit 后没删旧段**：新进程 attach 按旧布局（ABI 2）创建的段，会静默读到空链（不崩溃、不报错）。升级时清掉 `/dev/shm/` 下对应段文件重建。
+- **同一个段混用了按 ABI 2 编译的二进制**（老版本、或未通过 pkg-config 拿 flags 的下游程序）：表现同上，静默读到空链或数据错乱。
+- **下游先包含了 Boost.Interprocess 头，或手动 `-DBOOST_INTERPROCESS_SEGMENT_MANAGER_ABI=2`**：编译直接失败，报 `#error "tm_kit shared memory chains require BOOST_INTERPROCESS_SEGMENT_MANAGER_ABI=1 ..."`。修法：套用 `tm_kit_transport.pc` 的 `Cflags`（Meson 下游需 `--reconfigure` 重新读取 `.pc`，CMake 重新 configure 即可），或把 tm_kit 头放在 Boost.Interprocess 头之前。
+
 ## 第三方依赖
 
 | 后端 | 库 | pkg-config | 官方文档 |
@@ -363,9 +384,11 @@ Redis 没有 watch 机制（与 Etcd 的 `useWatchThread` 对应）。对延迟�
 | Etcd | etcd-cpp-apiv3 | `libetcdcpp` | https://github.com/etcd-cpp-apiv3/etcd-cpp-apiv3 |
 | Redis | hiredis / hiredis_ssl | `hiredis`, `hiredis_ssl`（可选） | https://github.com/redis/hiredis |
 | 共享内存 | Boost.Interprocess | `boost` | https://www.boost.org/doc/libs/release/doc/html/interprocess.html |
+
+`tm_kit_transport.pc` 的 `Cflags:` 导出 `-DBOOST_INTERPROCESS_SEGMENT_MANAGER_ABI=1`（见上文“Boost.Interprocess ABI 固定为 pre-1.87”）。
 | 全部 | gRPC（Etcd 客户端依赖） | `grpc` | https://grpc.io/docs/languages/cpp/ |
 
-`tm_transport/meson.build:12` 声明 `etcd_dep = dependency('libetcdcpp')`。
+`tm_transport/meson.build:23` 声明 `etcd_dep = dependency('libetcdcpp')`。
 
 Etcd 客户端本身通过 gRPC 与 Etcd 通信，因此**引入 Etcd 后端会连带引入 gRPC 的编译开销**。
 

@@ -33,7 +33,7 @@ keywords: [tm_transport, ConnectionLocator, channel spec, 信道标识, AllNetwo
 namespace dev::cd606::tm::transport
 ```
 
-依赖链：`tm_infra` ← `tm_basic` ← `tm_transport`。链接目标为 `tm_kit_transport`（release）或 `tm_kit_transport_debug`（debug），通过 pkg-config 的 `tm_kit_transport` / `tm_kit_transport_debug` 解析。
+依赖链：`tm_infra` ← `tm_basic` ← `tm_transport`。链接目标为 `tm_kit_transport`（release）或 `tm_kit_transport_debug`（debug），通过 pkg-config 的 `tm_kit_transport` / `tm_kit_transport_debug` 解析。`.pc` 的 `Cflags:` 除条件编译宏 `TM_KIT_TRANSPORT_AERON_IPC=1` 外，还固定导出 `-DBOOST_INTERPROCESS_SEGMENT_MANAGER_ABI=1`（Boost 1.87+ 共享内存链的跨进程 ABI 契约，见[共享链后端](04-shared-chains.md)）。
 
 ## 核心类型与签名
 
@@ -335,7 +335,7 @@ auto heartbeatSource = transport::MultiTransportBroadcastListenerManagingUtils<R
 
 ## 第三方依赖
 
-`tm_transport` 的依赖面很宽，但每个传输各管各的。顶层 `meson.build:4-18` 的依赖清单：
+`tm_transport` 的依赖面很宽，但每个传输各管各的。顶层 `meson.build:4-28` 的依赖清单：
 
 | 库 | pkg-config 名 | 用途 | 官方文档 |
 |---|---|---|---|
