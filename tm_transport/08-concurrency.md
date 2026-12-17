@@ -11,7 +11,7 @@ keywords: [并发, 线程安全, thread safety, 多进程, 多线程, 多写者,
 
 回答四个问题：同一信道能否**多进程写**、**多进程读**，同一进程内能否**多线程写**、**多线程读**。facility 传输另外回答多 server 进程、client 多线程调用、server 跨线程回复。
 
-结论来自阅读 `tm_transport` 源码（行号对应 tm_transport `develop` @ `ccb9a8c`）。四种同机 IPC 传输（`shm_seqlock`、`shm_cursor`、`aeron_ipc`、`shared_memory_broadcast`）另有并发压测 `tm_transport/test/ipc_concurrency_test/`，结论标"实测"；网络和 broker 类传输只读了代码，标"潜在风险"的条目是代码层面可以构造出的竞争，未实测复现。
+结论来自阅读 `tm_transport` 源码（行号对应 tm_transport `develop` @ `ccb9a8c`）。四种同机 IPC 传输（`shm_seqlock`、`shm_cursor`、`aeron_ipc`、`shared_memory_broadcast`）另有并发压测 `tm_transport/test/ipc_concurrency_test/`，结论标"实测"；网络和 broker 类传输除下述 RabbitMQ 专项更新外主要只读代码；标"潜在风险"的条目是代码层面可以构造出的竞争，未实测复现。RabbitMQ 的当前行为与 2026-12-14 实测见本篇对应小节和 [RabbitMQ 传输](03-transports/rabbitmq.md)。
 
 压测与修复记录见 tm_transport 仓库的 `doc/20261103-ipc-concurrency-test/README.md` 和 `doc/20261103-ipc-concurrency-bugfix/README.md`；`shared_memory_broadcast` 读者竞争、取消订阅 use-after-free 的修复与 aeron_ipc untethered 默认值的回退见 `doc/20261112-ipc-thread-affinity/README.md` 和 `doc/20261113-aeron-untethered-defaults/README.md`。
 
@@ -25,7 +25,7 @@ keywords: [并发, 线程安全, thread safety, 多进程, 多线程, 多写者,
 
 图内的情况 1 可以用 `oneBroadcastPublisher(..., threaded=true)` 解决：它在 exporter 前插入一个 threaded 的 id kleisli，默认把所有上游串行到专用线程；选 SharedPool 时是同一 strand，仍串行但不固定线程。显式选 Inline 则不能据此保证串行。**它管不到情况 2**。
 
-上述 `threaded=true` 的串行化结论适用于默认 Dedicated 和保证 `kSerialCallbacks=true` 的执行器。handler 扩展点也影响 gRPC / JSON REST 客户端的请求处理上下文，不替换传输组件自身的 IO 线程；并发矩阵中的客户端安全结论不能直接推广到自定义非串行执行器。见 [实时执行器参考](../tm_infra/10-realtime-executors.md)。本次合并只增加 / 调整 transport 回归测试，没有修改传输协议实现；本轮文档同步未重跑网络测试。
+上述 `threaded=true` 的串行化结论适用于默认 Dedicated 和保证 `kSerialCallbacks=true` 的执行器。handler 扩展点也影响 gRPC / JSON REST 客户端的请求处理上下文，不替换传输组件自身的 IO 线程；并发矩阵中的客户端安全结论不能直接推广到自定义非串行执行器。见 [实时执行器参考](../tm_infra/10-realtime-executors.md)。此前合并只增加/调整 transport 回归测试，当时未重跑网络测试；2026-12-14 的 RabbitMQ 实现修改及真实 broker 验证另见下文。
 
 ## 广播传输并发矩阵
 
@@ -89,7 +89,7 @@ keywords: [并发, 线程安全, thread safety, 多进程, 多线程, 多写者,
 
 | 需求 | 支持的传输 | 不要用 |
 |---|---|---|
-| 多 server 进程负载均衡 | `rabbitmq`（共享队列，天然轮询） | `redis` / `nats`：每个 server 都处理每个请求；`socket_rpc` / `json_rest` / `websocket`：端口独占；`grpc_interop`：可能被 `SO_REUSEPORT` 静默分流 |
+| 多 server 进程负载均衡 | `rabbitmq`（共享队列竞争消费，非严格公平轮询） | `redis` / `nats`：每个 server 都处理每个请求；`socket_rpc` / `json_rest` / `websocket`：端口独占；`grpc_interop`：可能被 `SO_REUSEPORT` 静默分流 |
 | client 多线程调用 | `rabbitmq`、`redis`、`grpc_interop`、`json_rest` | `nats`（首次请求竞争）、`websocket`（请求丢失风险）；`socket_rpc` 帧不交错但断线后不重连 |
 | server 跨线程回复 | 全部可以 | `websocket` 写失败时自锁 |
 
@@ -98,7 +98,9 @@ keywords: [并发, 线程安全, thread safety, 多进程, 多线程, 多写者,
 - **图内多个上游连到同一个 sink**：调用 `oneBroadcastPublisher(..., threaded=true)`。这是所有"无锁"传输在图内的标准解法。
 - **心跳 / 告警与数据共用 locator**：`threaded=true` 管不到。对 `shm_seqlock` / `shm_cursor` 在所有 locator 上加锁属性；对 `aeron_ipc` / `singlecast` 让心跳走独立信道（`shared_memory_broadcast` 自 `ccb9a8c` 起可以共用）。
 
-### 所有广播组件共有的两点
+### 运行期增删的历史风险（RabbitMQ 例外）
+
+以下是其他组件的历史风险描述，不能直接套用当前 RabbitMQ：RabbitMQ 普通 remove 在锁外等待回调及消费线程清理，回调内自身移除另有退出处理，详见对应小节。
 
 - **回调持锁执行**。订阅回调在持有该订阅（或组件）互斥量时调用，互斥量不可重入。**在回调里同步调 `addSubscriptionClient` / `removeSubscriptionClient` 会死锁**。各 `fetchFirstUpdateAndDisconnect` 都把 remove 放到新线程里做，自写代码照此处理。
 - **add 与"最后一个 remove"并发**。多数组件在 `addSubscriptionClient` 里先在锁内拿到订阅对象的裸指针、释放锁，再调 `addSubscription`；同一时刻另一线程移除该订阅的最后一个客户端会把对象销毁。属潜在 use-after-free。在启动期一次性建好订阅、运行期不增删即可避开。
@@ -107,7 +109,7 @@ keywords: [并发, 线程安全, thread safety, 多进程, 多线程, 多写者,
 
 | 传输 | 多 server 进程同一信道 | 多 client 进程 | client 多线程调用 | server 跨线程回复 |
 |---|---|---|---|---|
-| `rabbitmq` | ✓ 轮询负载均衡，不重复 | ✓ | ✓ | ✓ |
+| `rabbitmq` | ✓ 竞争消费，故障重投仍可能重复 | ✓ | ✓ | ✓ |
 | `redis` | ✗ 每个 server 都收到并处理每个请求 | ✓ | ✓ | ✓ |
 | `nats` | ✗ 同 redis（未用 queue group） | ✓ | ✗ 首次请求与 remove 有竞争 | ✓ |
 | `socket_rpc` | ✗ 端口独占 | ✓ | ⚠ 帧不交错；同 host:port 只能一个 client | ✓ 串行 |
@@ -216,14 +218,15 @@ keywords: [并发, 线程安全, thread safety, 多进程, 多线程, 多写者,
 
 ### rabbitmq
 
-- **多进程写 / 读**：由 broker 的 topic exchange 汇聚和扇出；每个订阅者有自己的服务器命名队列。
-- **多线程写**：每个 locator 一条发布连接，`OnePublishingConnection::mutex_` 同时覆盖 publish 与 `amqp_get_rpc_reply`（`tm_transport/src/rabbitmq/RabbitMQComponent.cpp:244`–`:262`）。librabbitmq 不是线程安全的，这把锁是必需的。心跳、exporter、facility 流量都共用这条连接，被锁串行。
-- **多线程读**：每个订阅独立连接和读线程，回调在该线程执行，不持锁。
-- 风险：
-  - 一次失败的 publish（例如 exchange 不存在）会关闭共享的 channel 1，同连接上所有发布者都受影响，而 publish 返回值未检查，无法可靠发现。
-  - 订阅队列非 exclusive、非 auto-delete，可能在进程退出后残留；消息 1 秒过期。
-  - 默认 `ExceptionPolicy::Throw` 在读线程里重新抛出会导致 `std::terminate`。
-  - 在自己的回调里 remove 订阅会尝试 join 自身线程，之后连接在使用中被销毁（UB）。
+**专项核对：** tm_transport 合并 `d1e92a6`（2026-12-14），完整配置与边界见 [RabbitMQ 传输](03-transports/rabbitmq.md)。本小节取代此前"未检查 publish 返回值、队列残留、自身 join、读异常 terminate"的旧结论。
+
+- **多进程写 / 读**：由 broker 的 topic exchange 汇聚和扇出；每个订阅者有自己的 broker 命名临时队列（exclusive/auto-delete、非 durable），连接关闭即删除，无离线保留。
+- **多线程写**：发布连接按 `host/port/user/password/vhost` 复用并加 mutex（`tm_transport/src/rabbitmq/RabbitMQComponent.cpp:778`、`:316`–`:340`）；TTL 等逐消息属性不分裂连接。只检查本地 publish 返回值，无 confirm、无 mandatory return、无自动重连/重发，不能据此保证路由成功。
+- **多线程读**：每个广播订阅独立连接与读线程，回调在该线程执行，不持组件全局锁；RPC 逻辑客户端按 locator 共用回复队列连接和线程，使用独立可递归 callback gate。
+- **移除**：外部 remove 释放组件锁后等待回调及必要的消费线程清理；RPC 移除只等待该客户端的回调，最后一个客户端再等待消费线程。回调内自身移除不自等待，当前回调必须返回后才能销毁其捕获对象。普通/typed importer 的 `control("stop")` 现在同步执行、不持自身 mutex 等待。
+- **结算**：hook 和回调正常返回后 ACK（表示交入数据流，不是业务完成）；stop 已生效且消息尚未进入处理时 reject 并 requeue；坏消息（hook 返回空/异常、回调异常）按策略显式不重投；ACK 失败停止消费并关闭连接，不再追加 reject。exclusive 队列关闭后仍不保留消息。
+- **RPC 路由**：按每次请求的代次清理，旧 final 不清除同 id 新路由；hook 成功后登记路由，callback 异常清理本次代次。正常等待 final 的业务路由无自动超时；不要并发复用同一 correlation id 发起独立请求。
+- **实测**：确定性回调阻塞/自身移除/ACK 失败/同 id 同队列替换/24 个失败路由/100 个 TTL 连接 key 回归，以及 ASan/UBSan 通过；最终代码 10 分 8 秒、22 组正常负载验证通过，混合阶段 FD/线程及末分钟 RSS 稳定。未穷尽所有跨回调等待或多机故障路径。
 
 ### redis
 
@@ -248,9 +251,9 @@ keywords: [并发, 线程安全, thread safety, 多进程, 多线程, 多写者,
 
 ### rabbitmq
 
-- **多 server 进程**：server 声明命名共享队列（`RabbitMQComponent.cpp:590`–`:598`），broker 把每个请求只投给一个消费者，**天然轮询负载均衡、不重复**。注意 server 在处理前就 ack（`:538`），是 at-most-once，server 崩溃会丢请求；prefetch 不限，是简单轮询而不是公平分发，慢 server 也照样分到份额。请求 5 秒过期，无人消费时请求丢弃，client 永远等不到回复。
-- **client**：每个 client 进程有自己的回复队列，按 correlation id 匹配；多线程调用安全（map 在 `clientsMutex_` 下更新，publish 走加锁的连接）。
-- **server 回复**：任意线程安全。
+- **多 server 进程**：server 声明命名共享队列（`tm_transport/src/rabbitmq/RabbitMQComponent.cpp:667`–`:679`），broker 把请求投给其中一个消费者（**竞争消费，非严格公平轮询**，prefetch 不限，慢 server 也照样分到份额）。请求 5 秒消息 TTL 后过期（`:545`），但过期不是客户端调用级 deadline。消费策略为 hook + 回调正常返回后 ACK（`:638`），stop 竞态未处理消息 requeue；因此**故障重投或重连时同一条请求可能被重复处理**，业务需保证幂等。
+- **client**：每个 client 进程有自己的临时 exclusive/auto-delete 回复队列（`:472`），按 correlation id 匹配；多线程调用安全（路由 map 在 `clientsMutex_` 下更新，publish 走加锁连接）。RPC 逻辑客户端在组件内按 locator 共用回复连接。发送失败会回滚本次 id 映射（`:560`–`:571`）；正常等待 final 的业务路由无自动超时。
+- **server 回复**：任意线程安全，按请求代次发送 final 回复（`:626`–`:631`、`:714`–`:739`）；旧 final 不会清除同 id 的新路由。
 
 ### redis
 
